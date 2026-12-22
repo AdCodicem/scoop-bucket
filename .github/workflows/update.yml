@@ -137,12 +137,14 @@ jobs:
             'preview/*' { @('--signer-workflow', 'AdCodicem/AdCodicem.Pdf/.github/workflows/preview.yml') }
             default { throw "No signer known for a release tagged $env:TAG." }
           }
-          $executable = Join-Path (scoop prefix adpdf) 'adpdf.exe'
+          # Scoop's own path, built here so that none of Scoop's code runs with the token.
+          $executable = Join-Path $env:USERPROFILE 'scoop\apps\adpdf\current\adpdf.exe'
           gh attestation verify $executable --repo AdCodicem/AdCodicem.Pdf @signer
 
   publish:
     needs: [render, test]
-    if: needs.render.outputs.changed == 'true'
+    # Only main's run commits: a dispatch from another branch tests and stops there.
+    if: needs.render.outputs.changed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
