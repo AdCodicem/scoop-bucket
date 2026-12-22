@@ -1,0 +1,170 @@
+name: update
+
+# Keeps bucket/adpdf.json on the AdCodicem.Pdf release it follows: the latest stable release once one exists, the latest
+# preview before that. Each day, and on demand, it downloads the release's Windows x64 executable and its notices and
+# checks each one against the build provenance attestation the release carries. It then renders the manifest, installs
+# it with Scoop on Windows and runs adpdf, and commits it to main. Nothing is committed unless every step passes.
+on:
+  schedule:
+    - cron: "53 10 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      changed: ${{ steps.release.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find the release to follow
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/select-release.sh AdCodicem/AdCodicem.Pdf "$RUNNER_TEMP/release" >> "$GITHUB_OUTPUT"
+
+      # The signer is the workflow that publishes that kind of release, as AdCodicem.Pdf's SECURITY.md gives it.
+      - name: Download the files and check each against the release's attestation
+        if: steps.release.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          set -euo pipefail
+          files=("adpdf-$VERSION-win-x64.exe" NOTICE LICENSE-arlington-pdf-model LICENSE-dotnet.txt
+            THIRD-PARTY-NOTICES-dotnet.txt)
+          patterns=()
+          for file in "${files[@]}"; do patterns+=(--pattern "$file"); done
+          gh release download "$TAG" --repo AdCodicem/AdCodicem.Pdf "${patterns[@]}"
+          case "$TAG" in
+            v*) signer=(--signer-workflow AdCodicem/AdCodicem.Pdf/.github/workflows/release.yml --source-ref refs/heads/main) ;;
+            preview/*) signer=(--signer-workflow AdCodicem/AdCodicem.Pdf/.github/workflows/preview.yml) ;;
+            *) echo "::error::No signer known for a release tagged $TAG." >&2; exit 1 ;;
+          esac
+          for file in "${files[@]}"; do
+            gh attestation verify "$file" --repo AdCodicem/AdCodicem.Pdf "${signer[@]}"
+          done
+
+      - name: Render the manifest
+        if: steps.release.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/manifest"
+          scripts/render-manifest.sh "$RUNNER_TEMP/release" "$VERSION" > "$RUNNER_TEMP/manifest/adpdf.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.release.outputs.changed == 'true'
+        with:
+          name: manifest
+          path: ${{ runner.temp }}/manifest/adpdf.json
+          if-no-files-found: error
+
+  # Installs the manifest as a user would, from the release's URLs, then runs adpdf: its version, and a repair that
+  # rewrites a small PDF, which the written file's validation confirms.
+  test:
+    needs: render
+    if: needs.render.outputs.changed == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: manifest
+          path: bucket
+
+      # Scoop's own installer, as its documentation gives it, in a step that holds no token. The runner's PowerShell
+      # session is elevated, which the installer refuses without -RunAsAdmin.
+      - name: Install Scoop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-RestMethod -Uri https://get.scoop.sh -OutFile "$env:RUNNER_TEMP\install-scoop.ps1"
+          & "$env:RUNNER_TEMP\install-scoop.ps1" -RunAsAdmin
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\scoop\shims"
+
+      - name: Install the manifest and run adpdf
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.render.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          scoop install "$env:GITHUB_WORKSPACE\bucket\adpdf.json"
+          $prefix = scoop prefix adpdf
+          foreach ($file in 'adpdf.exe', 'NOTICE', 'LICENSE-arlington-pdf-model', 'LICENSE-dotnet.txt', 'THIRD-PARTY-NOTICES-dotnet.txt') {
+            if (-not (Test-Path -LiteralPath (Join-Path $prefix $file) -PathType Leaf)) { throw "Scoop did not install $file in $prefix." }
+          }
+          $answer = adpdf --version
+          if ($answer -notmatch ('^' + [regex]::Escape($env:VERSION) + '(\+|$)')) { throw "adpdf --version answered '$answer', not $env:VERSION." }
+          $rebuilt = Join-Path $env:RUNNER_TEMP 'rebuilt.pdf'
+          adpdf repair "$env:GITHUB_WORKSPACE\test\blank.pdf" -o $rebuilt --mode rebuild
+          adpdf validate $rebuilt
+
+      # The file installed is the release's, unchanged: what AdCodicem.Pdf's SECURITY.md has a user check.
+      - name: Check the installed executable against the release's attestation
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.render.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $signer = switch -Wildcard ($env:TAG) {
+            'v*' { @('--signer-workflow', 'AdCodicem/AdCodicem.Pdf/.github/workflows/release.yml', '--source-ref', 'refs/heads/main') }
+            'preview/*' { @('--signer-workflow', 'AdCodicem/AdCodicem.Pdf/.github/workflows/preview.yml') }
+            default { throw "No signer known for a release tagged $env:TAG." }
+          }
+          $executable = Join-Path (scoop prefix adpdf) 'adpdf.exe'
+          gh attestation verify $executable --repo AdCodicem/AdCodicem.Pdf @signer
+
+  publish:
+    needs: [render, test]
+    if: needs.render.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # Commits the manifest to main.
+      contents: write
+    steps:
+      # The token stays in the checkout for the push below; this job uploads no artifact.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: manifest
+          path: bucket
+
+      - name: Commit the manifest
+        env:
+          VERSION: ${{ needs.render.outputs.version }}
+          TAG: ${{ needs.render.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/adpdf.json
+          git commit -m "adpdf $VERSION" -m "From AdCodicem/AdCodicem.Pdf's release $TAG."
+          git push origin HEAD:main
