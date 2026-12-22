@@ -1,0 +1,30 @@
+{
+  "##": [
+    "Written by the update workflow (.github/workflows/update.yml) from AdCodicem.Pdf's release of adpdf 0.2.0-preview.1164:",
+    "every file it names was checked against the build provenance attestation of that release.",
+    "A change made here by hand is overwritten by the next release."
+  ],
+  "version": "0.2.0-preview.1164",
+  "description": "Read, validate, repair, merge and split PDF documents",
+  "homepage": "https://adcodicem.github.io/AdCodicem.Pdf/",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": [
+        "https://github.com/AdCodicem/AdCodicem.Pdf/releases/download/preview/0.2.0-preview.1164/adpdf-0.2.0-preview.1164-win-x64.exe#/adpdf.exe",
+        "https://github.com/AdCodicem/AdCodicem.Pdf/releases/download/preview/0.2.0-preview.1164/NOTICE",
+        "https://github.com/AdCodicem/AdCodicem.Pdf/releases/download/preview/0.2.0-preview.1164/LICENSE-arlington-pdf-model",
+        "https://github.com/AdCodicem/AdCodicem.Pdf/releases/download/preview/0.2.0-preview.1164/LICENSE-dotnet.txt",
+        "https://github.com/AdCodicem/AdCodicem.Pdf/releases/download/preview/0.2.0-preview.1164/THIRD-PARTY-NOTICES-dotnet.txt"
+      ],
+      "hash": [
+        "e839a3f8af42c17282e47d1d156834534643c741fa40f7bfd58fceae702ef3b6",
+        "218ec01b132fc3d5b07fadcc918857e68b34574856dec6f0559b6bee50d1911a",
+        "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+        "63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179"
+      ]
+    }
+  },
+  "bin": "adpdf.exe"
+}
